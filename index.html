@@ -260,6 +260,10 @@ label.f{display:block;font-size:14px;font-weight:500;margin:10px 0 4px}
     <textarea id="p-prefs" rows="3"></textarea>
     <div class="row" style="margin-top:14px"><button class="btn" id="b-psave">Gem profil</button></div>
     <div class="box" style="margin-top:22px">
+      <h3 style="font-size:18px">Konto og synkronisering</h3>
+      <div id="acct-body"></div>
+    </div>
+    <div class="box" style="margin-top:0">
       <h3 style="font-size:18px">Backup</h3>
       <p class="small" id="syncinfo">Dine data gemmes kun på denne telefon. Tag en backup en gang imellem, så du ikke mister dem, hvis browserdata bliver slettet.</p>
       <div class="row" style="flex-wrap:wrap"><button class="btn" id="b-export">Gem backup-fil</button><label class="btn sec" style="display:inline-flex;align-items:center">Indlæs backup<input type="file" id="f-import" accept="application/json,.json" style="position:absolute;width:1px;height:1px;opacity:0"></label></div>
@@ -351,6 +355,8 @@ label.f{display:block;font-size:14px;font-weight:500;margin:10px 0 4px}
   <p id="cam-msg"></p>
 </div>
 
+<script src="config.js"></script>
+<script src="supabase.js"></script>
 <script src="zxing.min.js"></script>
 <script>
 {
@@ -401,7 +407,9 @@ const RECIPES=[
 const S={profile:null,days:{},weights:{},foods:[]};
 const LS='madlog-v1';
 try{const j=JSON.parse(localStorage.getItem(LS)||'null');if(j)Object.assign(S,j)}catch(e){}
-const saveLocal=()=>{try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}};
+let queueSync=()=>{};
+const persist=()=>{try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}};
+const saveLocal=()=>{persist();queueSync()};
 let mode='local',profLoaded=true;
 try{navigator.storage?.persist?.()}catch(e){}
 const put=()=>saveLocal(),rm=()=>saveLocal();
@@ -820,6 +828,121 @@ $('tr').addEventListener('click',e=>{
 });
 $('rest-skip').onclick=stopRest;
 $('rest-add').onclick=()=>{if(restEnd){restEnd+=15000;tick()}};
+
+// ---------- Synkronisering (Supabase) ----------
+const SBK='madlog-sb',MK='madlog-sync';
+let sbCfg=null;try{sbCfg=JSON.parse(localStorage.getItem(SBK)||'null')}catch(e){}
+if(!sbCfg&&window.MADLOG_SUPABASE?.url&&window.MADLOG_SUPABASE?.key)sbCfg={url:window.MADLOG_SUPABASE.url,key:window.MADLOG_SUPABASE.key};
+let sb=null,user=null,meta={uid:null,last:null,synced:{}},syncing=false,again=false,syncT,lastOk=0,syncErr='',busyAuth=false;
+try{meta={...meta,...JSON.parse(localStorage.getItem(MK)||'{}')}}catch(e){}
+const saveMeta=()=>{try{localStorage.setItem(MK,JSON.stringify(meta))}catch(e){}};
+const stable=v=>v===undefined||v===null?null:JSON.stringify(v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.keys(x).sort().reduce((o,kk)=>(o[kk]=x[kk],o),{}):x);
+function toMap(){
+  const m={};if(S.profile)m.profile=S.profile;m.foods=S.foods;m.weights=S.weights;
+  for(const[k,v]of Object.entries(S.days))if(v?.items?.length)m['day:'+k]=v;
+  const w=S.workouts;m.wtpl=w.templates;m.wset={rest:w.rest};if(w.active)m.wactive=w.active;
+  for(const s of w.sessions)m['ws:'+s.id]=s;return m;
+}
+function applyKey(k,v){
+  const w=S.workouts;
+  if(k==='profile')S.profile=v;else if(k==='foods')S.foods=v||[];else if(k==='weights')S.weights=v||{};
+  else if(k.startsWith('day:')){const d=k.slice(4);if(v)S.days={...S.days,[d]:v};else{const o={...S.days};delete o[d];S.days=o}}
+  else if(k==='wtpl')w.templates=v||[];else if(k==='wset')w.rest=v?.rest??90;else if(k==='wactive')w.active=v||null;
+  else if(k.startsWith('ws:')){const id=k.slice(3);w.sessions=w.sessions.filter(s=>s.id!==id);if(v)w.sessions=[...w.sessions,v].sort((a,b)=>b.start-a.start)}
+}
+function mergeVals(k,l,r,first){
+  if(r==null)return l;if(l==null)return r;
+  if(k.startsWith('day:')){const ids=new Set((r.items||[]).map(i=>i.id));return{items:[...(r.items||[]),...(l.items||[]).filter(i=>!ids.has(i.id))].sort((a,b)=>a.t-b.t)}}
+  if(k==='weights')return{...r,...l};
+  if(k==='foods'){const n=new Set(r.map(f=>f.name));return[...r,...l.filter(f=>!n.has(f.name))]}
+  if(k==='wtpl'){const ids=new Set(r.map(t=>t.id));return[...r,...l.filter(t=>!ids.has(t.id))]}
+  return first?r:l;
+}
+async function pullAll(since){
+  const out=[];for(let from=0;;from+=1000){
+    let q=sb.from('madlog').select('key,data,deleted,updated_at').order('updated_at').range(from,from+999);
+    if(since)q=q.gt('updated_at',since);
+    const{data,error}=await q;if(error)throw error;out.push(...data);if(data.length<1000)return out;
+  }
+}
+async function sync(){
+  if(!sb||!user)return;if(syncing){again=true;return}
+  if(!navigator.onLine){syncErr='offline';setStatus();return}
+  syncing=true;setStatus();
+  try{
+    const first=!meta.last&&!Object.keys(meta.synced).length;
+    const since=meta.last?new Date(Date.parse(meta.last)-15000).toISOString():null;
+    const rows=await pullAll(since);let cur=toMap(),changed=false;
+    for(const r of rows){
+      if(!meta.last||r.updated_at>meta.last)meta.last=r.updated_at;
+      const rv=r.deleted?null:r.data,rj=stable(rv),lj=stable(cur[r.key]);
+      if(!first&&rj===(meta.synced[r.key]??null))continue;
+      const pending=first?(lj!==null&&lj!==rj):lj!==(meta.synced[r.key]??null);
+      let nv=rv;if(pending&&lj!==rj)nv=mergeVals(r.key,cur[r.key],rv,first);
+      if(stable(nv)!==lj){applyKey(r.key,nv);changed=true;cur=toMap()}
+      meta.synced[r.key]=rj;
+    }
+    if(changed){persist();render()}
+    const up=[];cur=toMap();
+    for(const[k,v]of Object.entries(cur)){const j=stable(v);if(j!==(meta.synced[k]??null))up.push({user_id:user.id,key:k,data:v,deleted:false})}
+    for(const k of Object.keys(meta.synced))if(!(k in cur)&&meta.synced[k]!==null)up.push({user_id:user.id,key:k,data:null,deleted:true});
+    for(let i=0;i<up.length;i+=200){const part=up.slice(i,i+200);const{error}=await sb.from('madlog').upsert(part,{onConflict:'user_id,key'});if(error)throw error;
+      part.forEach(u=>meta.synced[u.key]=u.deleted?null:stable(u.data))}
+    saveMeta();lastOk=Date.now();syncErr='';
+  }catch(e){console.warn(e);const m=String(e?.message||e);
+    syncErr=/relation|does not exist|schema cache|404/i.test(m)?'Tabellen findes ikke – har du kørt SQL-koden i Supabase?':/JWT|auth|401|403/i.test(m)?'Login er udløbet – log ind igen.':/fetch|network|Failed/i.test(m)?'offline':'Fejl: '+m.slice(0,120)}
+  finally{syncing=false;setStatus();if(again){again=false;queueSync()}}
+}
+queueSync=()=>{if(!sb||!user)return;clearTimeout(syncT);syncT=setTimeout(sync,1800)};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});
+addEventListener('online',()=>sync());
+setInterval(()=>{if(!document.hidden)sync()},60000);
+
+function setStatus(){
+  const el=$('acct-status');
+  $('syncinfo').textContent=user?'Dine data synkroniseres med din database. En backup-fil en gang imellem er stadig en god ekstra sikkerhed.':'Dine data gemmes kun på denne telefon. Tag en backup en gang imellem, så du ikke mister dem, hvis browserdata bliver slettet.';
+  if(!el||!user)return;
+  el.textContent=syncing?'Synkroniserer …':syncErr==='offline'?'Offline – synkroniserer, når du er online igen.':syncErr?syncErr:lastOk?'Synkroniseret kl. '+new Date(lastOk).toLocaleTimeString('da-DK',{hour:'2-digit',minute:'2-digit'}):'Klar';
+}
+function initSb(){
+  if(!sbCfg||!window.supabase)return;
+  try{sb=window.supabase.createClient(sbCfg.url,sbCfg.key,{auth:{persistSession:true,autoRefreshToken:true,storageKey:'madlog-auth',detectSessionInUrl:false}})}catch(e){sb=null;toast('Kunne ikke forbinde til databasen – tjek URL og nøgle');return}
+  sb.auth.onAuthStateChange((ev,session)=>{const u=session?.user||null;const was=user?.id;user=u;
+    if(u&&meta.uid!==u.id){meta={uid:u.id,last:null,synced:{}};saveMeta()}
+    if((u?.id||null)!==(was||null)){renderAcct();if(u)setTimeout(sync,0)}});
+}
+function renderAcct(){
+  const b=$('acct-body');
+  if(!sbCfg){b.innerHTML=`<p class="small">Forbind appen til din egen gratis Supabase-database. Så gemmes dine data sikkert og følger med på alle dine enheder.</p>
+    <label class="f" for="sb-url">Project URL</label><input id="sb-url" placeholder="https://xxxx.supabase.co" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label class="f" for="sb-key">Publishable key (eller anon key)</label><input id="sb-key" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="row" style="margin-top:12px"><button class="btn" id="sb-save">Forbind</button></div>`;setStatus();return}
+  if(!user){b.innerHTML=`<p class="small">Log ind for at synkronisere. Første gang trykker du “Opret konto”.</p>
+    <label class="f" for="sb-email">E-mail</label><input id="sb-email" type="email" autocomplete="username" autocapitalize="off" spellcheck="false">
+    <label class="f" for="sb-pw">Adgangskode (mindst 6 tegn)</label><input id="sb-pw" type="password" autocomplete="current-password">
+    <div class="row" style="margin-top:12px;flex-wrap:wrap"><button class="btn" id="sb-in">Log ind</button><button class="btn sec" id="sb-up">Opret konto</button></div>
+    <p class="small" id="auth-msg" role="status" aria-live="polite"></p><button class="addmeal" style="color:var(--mute)" id="sb-forget">Skift database</button>`;setStatus();return}
+  b.innerHTML=`<p style="margin:6px 0">Logget ind som <b>${esc(user.email||'')}</b></p><p class="small" id="acct-status" role="status" aria-live="polite"></p>
+    <div class="row" style="flex-wrap:wrap"><button class="btn" id="sb-sync">Synkronisér nu</button><button class="btn sec" id="sb-out">Log ud</button></div>`;setStatus();
+}
+$('acct-body').addEventListener('click',async e=>{
+  const id=e.target.closest('button')?.id;if(!id)return;const msg=t=>{const m=$('auth-msg');if(m)m.textContent=t};
+  if(id==='sb-save'){const url=$('sb-url').value.trim().replace(/\/+$/,''),key=$('sb-key').value.trim();
+    if(!/^https:\/\/[^\s/]+$/.test(url)){$('sb-url').focus();toast('URL skal starte med https://');return}if(!key){$('sb-key').focus();return}
+    sbCfg={url,key};try{localStorage.setItem(SBK,JSON.stringify(sbCfg))}catch(e){}initSb();renderAcct();return}
+  if(id==='sb-forget'){sbCfg=null;sb=null;try{localStorage.removeItem(SBK)}catch(e){}renderAcct();return}
+  if((id==='sb-in'||id==='sb-up')&&sb&&!busyAuth){
+    const email=$('sb-email').value.trim(),password=$('sb-pw').value;if(!email||password.length<6){msg('Skriv e-mail og en adgangskode på mindst 6 tegn.');return}
+    busyAuth=true;msg(id==='sb-in'?'Logger ind …':'Opretter konto …');
+    try{
+      if(id==='sb-in'){const{error}=await sb.auth.signInWithPassword({email,password});if(error)throw error}
+      else{const{data,error}=await sb.auth.signUp({email,password});if(error)throw error;if(!data.session)msg('Kontoen er oprettet. Bekræft den via mailen fra Supabase, og log derefter ind her.')}
+    }catch(err){const m=String(err?.message||err);msg(/invalid login/i.test(m)?'Forkert e-mail eller adgangskode.':/confirm/i.test(m)?'Du skal først bekræfte din e-mail via linket fra Supabase.':/signups? not allowed|disabled/i.test(m)?'Der kan ikke oprettes nye konti i denne database.':/fetch|network/i.test(m)?'Kunne ikke nå databasen – tjek internet, URL og nøgle.':'Fejl: '+m.slice(0,120))}
+    finally{busyAuth=false}return}
+  if(id==='sb-sync'){sync();return}
+  if(id==='sb-out'&&sb){await sync();await sb.auth.signOut().catch(()=>{});toast('Logget ud – dine data ligger stadig på telefonen')}
+});
+initSb();renderAcct();
 
 // ---------- render ----------
 function render(){
