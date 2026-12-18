@@ -304,6 +304,14 @@ label.f{display:block;font-size:14px;font-weight:500;margin:10px 0 4px}
 .rec .exlist{list-style:none;padding:0;margin:0 0 12px}.exlist li{padding:3px 0}
 .exedit{display:grid;grid-template-columns:minmax(0,1fr) 56px auto 44px 44px;gap:6px;align-items:center}
 .exedit .x:disabled{opacity:.3}
+.pickbtn{width:100%;text-align:left;border:1.5px solid var(--line);background:var(--card);border-radius:12px;padding:11px 12px;min-height:46px;cursor:pointer;font-weight:500}
+.picker{position:fixed;inset:0;z-index:40;background:var(--bg);display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
+.picker[hidden]{display:none}
+.picker .ph{display:flex;gap:8px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+.picker .pl{flex:1;overflow:auto;padding:0 16px calc(20px + env(safe-area-inset-bottom))}
+.picker .grp{font:600 13px Inter,sans-serif;color:var(--mute);margin:16px 0 4px;position:sticky;top:0;background:var(--bg);padding:6px 0}
+.picker .pl button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:none;padding:13px 4px;min-height:48px;cursor:pointer;font-size:16px}
+.picker .pl button.own{font-weight:600;color:var(--tomt)}
 .restbar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(76px + env(safe-area-inset-bottom));z-index:6;background:var(--ink);color:var(--bg);border-radius:999px;padding:6px 6px 6px 18px;display:flex;gap:8px;align-items:center;box-shadow:0 6px 20px rgba(0,0,0,.25);white-space:nowrap}
 .restbar[hidden]{display:none}
 .restbar b{font:700 20px Rubik,sans-serif;color:var(--lime);margin-left:4px}
@@ -353,6 +361,10 @@ label.f{display:block;font-size:14px;font-weight:500;margin:10px 0 4px}
   <label class="chk" id="sh-savewrap"><input type="checkbox" id="sh-save" checked> Gem i “Mine varer”, så den er hurtig at finde igen</label>
   <div class="row" style="margin-top:12px"><button class="btn" id="sh-add">Tilføj til dagen</button><button class="btn sec" id="sh-cancel">Annullér</button></div>
 </div></div>
+<div class="picker" id="picker" hidden role="dialog" aria-modal="true" aria-label="Vælg øvelse">
+  <div class="ph"><input id="pk-q" type="search" placeholder="Søg øvelse, fx squat, ryg, curl …" autocomplete="off" aria-label="Søg øvelse"><button class="btn sec" id="pk-close">Luk</button></div>
+  <div class="pl" id="pk-list"></div>
+</div>
 <div class="restbar" id="rest" hidden role="timer" aria-live="off"><span>Pause<b id="rest-t">1:30</b></span><button id="rest-add">+15 s</button><button id="rest-skip">Spring over</button></div>
 <div class="toast" id="toast" hidden role="status" aria-live="polite"></div>
 
@@ -824,7 +836,18 @@ $('b-psave').onclick=()=>{const p=readProfile();if(!num(p.age)||!num(p.cm)||!num
   toast('Profil gemt');go('idag')};
 
 // ---------- Træning ----------
-const EXLIB=['Bench Press (Barbell)','Bench Press (Dumbbell)','Incline Bench Press (Dumbbell)','Chest Press (Machine)','Chest Fly (Machine)','Push Up','Squat (Barbell)','Squat (Dumbbell)','Goblet Squat (Dumbbell)','Leg Press (Machine)','Leg Extension (Machine)','Seated Leg Curl (Machine)','Lying Leg Curl (Machine)','Romanian Deadlift (Dumbbell)','Deadlift (Barbell)','Lunge (Dumbbell)','Hip Thrust (Barbell)','Seated Calf Raise (Machine)','Standing Calf Raise (Machine)','Lat Pulldown (Cable)','Lat Pulldown - Underhand (Cable)','Seated Row (Cable)','Bent Over Row (Dumbbell)','Pull Up','Shoulder Press (Dumbbell)','Shoulder Press (Machine)','Lateral Raise (Dumbbell)','Face Pull (Cable)','Bicep Curl (Dumbbell)','Hammer Curl (Dumbbell)','Triceps Pushdown (Cable)','Triceps Extension (Dumbbell)','Plank','Crunch (Machine)','Hip Abduction (Machine)','Hip Adduction (Machine)'];
+const EXGROUPS=[
+['Bryst',['Bench Press (Barbell)','Bench Press (Dumbbell)','Incline Bench Press (Barbell)','Incline Bench Press (Dumbbell)','Chest Press (Machine)','Chest Fly (Machine)','Chest Fly (Dumbbell)','Cable Crossover','Push Up','Dips']],
+['Ryg',['Lat Pulldown (Cable)','Lat Pulldown - Underhand (Cable)','Seated Row (Cable)','Seated Row (Machine)','Bent Over Row (Barbell)','Bent Over Row (Dumbbell)','One Arm Row (Dumbbell)','Pull Up','Chin Up','Deadlift (Barbell)','Back Extension','Face Pull (Cable)']],
+['Ben',['Squat (Barbell)','Squat (Dumbbell)','Goblet Squat (Dumbbell)','Leg Press (Machine)','Hack Squat (Machine)','Leg Extension (Machine)','Seated Leg Curl (Machine)','Lying Leg Curl (Machine)','Romanian Deadlift (Barbell)','Romanian Deadlift (Dumbbell)','Lunge (Dumbbell)','Bulgarian Split Squat (Dumbbell)','Step Up (Dumbbell)']],
+['Baller og hofter',['Hip Thrust (Barbell)','Hip Thrust (Machine)','Glute Bridge','Hip Abduction (Machine)','Hip Adduction (Machine)','Cable Kickback']],
+['Lægge',['Seated Calf Raise (Machine)','Standing Calf Raise (Machine)','Calf Raise (Dumbbell)']],
+['Skuldre',['Shoulder Press (Dumbbell)','Shoulder Press (Machine)','Overhead Press (Barbell)','Lateral Raise (Dumbbell)','Lateral Raise (Cable)','Front Raise (Dumbbell)','Reverse Fly (Machine)','Shrug (Dumbbell)']],
+['Arme',['Bicep Curl (Dumbbell)','Bicep Curl (Barbell)','Bicep Curl (Cable)','Hammer Curl (Dumbbell)','Preacher Curl (Machine)','Triceps Pushdown (Cable)','Triceps Extension (Dumbbell)','Overhead Triceps Extension (Cable)','Skull Crusher (Barbell)']],
+['Mave',['Plank','Crunch','Crunch (Machine)','Cable Crunch','Hanging Leg Raise','Russian Twist','Ab Wheel']],
+['Kondition',['Løbebånd','Cykel','Romaskine','Crosstrainer','Stepmaskine']]
+];
+const EXLIB=EXGROUPS.flatMap(g=>g[1]);
 const DEFTPL=[{id:'t-opstramning',name:'Opstramning',ex:[['Leg Extension (Machine)',6],['Squat (Dumbbell)',4],['Bench Press (Dumbbell)',4],['Seated Calf Raise (Machine)',4],['Lat Pulldown - Underhand (Cable)',2],['Seated Leg Curl (Machine)',4],['Lat Pulldown (Cable)',2]].map(([name,sets])=>({name,sets}))}];
 if(!S.workouts)S.workouts={templates:DEFTPL,sessions:[],active:null,rest:90};
 const W=()=>S.workouts;
@@ -837,7 +860,7 @@ const kgs=v=>String(Math.round(num(v)*100)/100).replace('.',',');
 function lastFor(name){for(const s of W().sessions){const e=s.ex.find(x=>x.name===name);if(e&&e.sets.length)return{sets:e.sets,t:s.start}}return null}
 function bestKg(name){let b=0;for(const s of W().sessions)for(const e of s.ex)if(e.name===name)for(const x of e.sets)b=Math.max(b,num(x.kg));return b}
 function exNames(){const n=new Set(EXLIB);W().templates.forEach(t=>t.ex.forEach(e=>e.name&&n.add(e.name)));W().sessions.forEach(s=>s.ex.forEach(e=>n.add(e.name)));return [...n].sort()}
-function fillLib(){let d=$('exlib');if(!d){d=document.createElement('datalist');d.id='exlib';document.body.appendChild(d)}d.innerHTML=exNames().map(n=>`<option value="${esc(n)}">`).join('')}
+function fillLib(){}
 
 function startWorkout(tpl){
   const ex=(tpl?.ex||[]).filter(e=>e.name).map(e=>{const l=lastFor(e.name),n=Math.max(1,num(e.sets)||l?.sets.length||3);
@@ -892,7 +915,7 @@ function renderActive(){
     <div class="sets"><div class="sh"><span>Sæt</span><span>kg</span><span>Reps</span><span></span></div>
     ${e.sets.map((s,si)=>`<div class="set${s.done?' done':''}"><span>${si+1}</span><input inputmode="decimal" id="kg-${ei}-${si}" data-e="${ei}" data-s="${si}" data-f="kg" value="${esc(s.kg)}" aria-label="kg, sæt ${si+1}"><input inputmode="numeric" id="rp-${ei}-${si}" data-e="${ei}" data-s="${si}" data-f="reps" value="${esc(s.reps)}" aria-label="Reps, sæt ${si+1}"><button class="ck" data-act="done" data-e="${ei}" data-s="${si}" aria-pressed="${!!s.done}" aria-label="Sæt ${si+1} færdigt">✓</button></div>`).join('')}</div>
     <div class="row" style="gap:16px"><button class="addmeal" data-act="addset" data-e="${ei}">+ Sæt</button>${e.sets.length>1?`<button class="addmeal" style="color:var(--mute)" data-act="rmset" data-e="${ei}">− Fjern sidste sæt</button>`:''}</div></div>`}).join('');
-  h+=`<div class="box"><label class="f" for="tr-newex">Tilføj øvelse</label><div class="row"><input id="tr-newex" list="exlib" placeholder="fx Shoulder Press (Dumbbell)"><button class="btn sec" data-act="addex">Tilføj</button></div></div>
+  h+=`<button class="btn sec" style="width:100%;margin:4px 0 8px" data-act="addex">+ Tilføj øvelse</button>
   <label class="f" for="tr-rest">Pausetimer efter hvert sæt</label><select id="tr-rest">${[0,60,90,120,180].map(v=>`<option value="${v}"${v===num(W().rest)?' selected':''}>${v?v+' sekunder':'Ingen'}</option>`).join('')}</select>
   <div class="row" style="margin-top:16px"><button class="btn sec" data-act="discard">${trConfirm==='discard'?'Tryk igen for at kassere':'Kassér træning'}</button></div>`;
   $('tr').innerHTML=h;
@@ -900,7 +923,7 @@ function renderActive(){
 function renderEdit(){
   const t=trEdit;
   $('tr').innerHTML=`<h2>${t.isNew?'Ny træning':'Redigér træning'}</h2><label class="f" for="te-name">Navn</label><input id="te-name" value="${esc(t.name)}" placeholder="fx Ben og ryg">
-  <p class="lh">Øvelser og antal sæt</p><div class="recs" style="gap:8px">${t.ex.map((e,i)=>`<div class="exedit"><input data-te="${i}" data-f="name" list="exlib" value="${esc(e.name)}" placeholder="Øvelse" aria-label="Øvelse ${i+1}"><input data-te="${i}" data-f="sets" inputmode="numeric" value="${esc(e.sets)}" aria-label="Antal sæt for øvelse ${i+1}" style="text-align:center"><span class="small">sæt</span><button class="x" data-act="teup" data-i="${i}" aria-label="Flyt op"${i?'':' disabled'}>↑</button><button class="x" data-act="term" data-i="${i}" aria-label="Fjern øvelse">✕</button></div>`).join('')}</div>
+  <p class="lh">Øvelser og antal sæt</p><div class="recs" style="gap:8px">${t.ex.map((e,i)=>`<div class="exedit"><button class="pickbtn" data-act="tepick" data-i="${i}" aria-label="Vælg øvelse ${i+1}">${e.name?esc(e.name):'<span class="small">Vælg øvelse</span>'}</button><input data-te="${i}" data-f="sets" inputmode="numeric" value="${esc(e.sets)}" aria-label="Antal sæt for øvelse ${i+1}" style="text-align:center"><span class="small">sæt</span><button class="x" data-act="teup" data-i="${i}" aria-label="Flyt op"${i?'':' disabled'}>↑</button><button class="x" data-act="term" data-i="${i}" aria-label="Fjern øvelse">✕</button></div>`).join('')}</div>
   <button class="addmeal" data-act="teadd">+ Tilføj øvelse</button>
   <div class="row" style="flex-wrap:wrap;margin-top:12px"><button class="btn" data-act="tesave">Gem</button><button class="btn sec" data-act="tecancel">Tilbage</button>${t.isNew?'':`<button class="btn sec" data-act="tedel">${trConfirm==='tedel'?'Tryk igen for at slette':'Slet træning'}</button>`}</div>`;
 }
@@ -910,7 +933,6 @@ $('tr').addEventListener('input',e=>{const el=e.target,a=W().active;
   else if(trEdit&&el.id==='te-name')trEdit.name=el.value;
   else if(el.id==='tr-rest'){W().rest=num(el.value);saveLocal()}
 });
-$('tr').addEventListener('keydown',e=>{if(e.target.id==='tr-newex'&&e.key==='Enter'){e.preventDefault();document.querySelector('[data-act=addex]').click()}});
 $('tr').addEventListener('click',e=>{
   const b=e.target.closest('[data-act]');if(!b)return;const act=b.dataset.act,w=W(),a=w.active,ei=+b.dataset.e,si=+b.dataset.s;
   const confirmTwice=k=>{if(trConfirm===k){trConfirm=null;return true}trConfirm=k;renderTraining();return false};
@@ -925,11 +947,13 @@ $('tr').addEventListener('click',e=>{
     case 'addset':{const ss=a.ex[ei].sets,p=ss.at(-1);ss.push({kg:p?.kg??'',reps:p?.reps??'',done:false});saveLocal();renderActive();break}
     case 'rmset':a.ex[ei].sets.pop();saveLocal();renderActive();break;
     case 'exdel':a.ex.splice(ei,1);saveLocal();renderActive();break;
-    case 'addex':{const n=$('tr-newex').value.trim();if(!n){$('tr-newex').focus();return}const l=lastFor(n);
-      a.ex.push({name:n,sets:(l?l.sets:[{kg:'',reps:''},{kg:'',reps:''},{kg:'',reps:''}]).map(p=>({kg:p.kg===''?'':kgs(p.kg),reps:String(p.reps),done:false}))});saveLocal();renderActive();break}
+    case 'addex':openPicker(n=>{const a2=W().active;if(!a2)return;const l=lastFor(n);
+      a2.ex.push({name:n,sets:(l?l.sets:[{kg:'',reps:''},{kg:'',reps:''},{kg:'',reps:''}]).map(p=>({kg:p.kg===''?'':kgs(p.kg),reps:String(p.reps),done:false}))});saveLocal();renderActive();
+      setTimeout(()=>document.querySelectorAll('.exc').item(a2.ex.length-1)?.scrollIntoView({block:'center'}),50)});break;
+    case 'tepick':{const i=+b.dataset.i;openPicker(n=>{if(trEdit){trEdit.ex[i].name=n;renderEdit()}});break}
     case 'new':trEdit={id:uid(),name:'',ex:[{name:'',sets:3}],isNew:true};renderTraining();window.scrollTo(0,0);break;
     case 'edit':{const t=w.templates.find(t=>t.id===b.dataset.t);if(t){trEdit=JSON.parse(JSON.stringify(t));renderTraining();window.scrollTo(0,0)}break}
-    case 'teadd':trEdit.ex.push({name:'',sets:3});renderEdit();document.querySelector(`[data-te="${trEdit.ex.length-1}"]`)?.focus();break;
+    case 'teadd':openPicker(n=>{if(trEdit){trEdit.ex.push({name:n,sets:3});renderEdit()}});break;
     case 'term':trEdit.ex.splice(+b.dataset.i,1);renderEdit();break;
     case 'teup':{const i=+b.dataset.i;if(i>0){[trEdit.ex[i-1],trEdit.ex[i]]=[trEdit.ex[i],trEdit.ex[i-1]];renderEdit()}break}
     case 'tecancel':trEdit=null;renderTraining();break;
@@ -942,6 +966,31 @@ $('tr').addEventListener('click',e=>{
     case 'savetpl':{const s=w.sessions.find(x=>x.id===b.dataset.id);if(!s)return;const id=uid();w.templates.push({id,name:s.name,ex:s.ex.map(e=>({name:e.name,sets:e.sets.length}))});s.tpl=id;saveLocal();renderTraining();toast('Gemt som træning');break}
   }
 });
+
+// øvelsesvælger
+let pickCb=null;
+const GRP_DA={bryst:'Bryst',ryg:'Ryg',ben:'Ben',baller:'Baller og hofter',hofter:'Baller og hofter',lægge:'Lægge',skuldre:'Skuldre',arme:'Arme',biceps:'Arme',triceps:'Arme',mave:'Mave',kondition:'Kondition',cardio:'Kondition'};
+function usedNames(){const n=new Map();W().sessions.forEach(s=>s.ex.forEach(e=>n.set(e.name,(n.get(e.name)||0)+1)));W().templates.forEach(t=>t.ex.forEach(e=>e.name&&n.set(e.name,(n.get(e.name)||0)+1)));return [...n.entries()].sort((a,b)=>b[1]-a[1]).map(x=>x[0])}
+function renderPicker(){
+  const q=$('pk-q').value.trim(),ws=q.toLowerCase().split(/\s+/).filter(Boolean);
+  const grpHit=ws.length===1&&GRP_DA[ws[0]];
+  const match=(n,g)=>!ws.length||(grpHit?g===grpHit:ws.every(w=>n.toLowerCase().includes(w)||g.toLowerCase().includes(w)));
+  const btn=n=>`<button data-pk="${esc(n)}">${esc(n)}</button>`;
+  let h='';
+  const mine=grpHit?[]:usedNames().filter(n=>match(n,EXGROUPS.find(g=>g[1].includes(n))?.[0]||'')).slice(0,ws.length?50:12);
+  if(mine.length)h+=`<div class="grp">Dine øvelser</div>`+mine.map(btn).join('');
+  const shown=new Set(ws.length?mine:[]);
+  for(const[g,list]of EXGROUPS){const l=list.filter(n=>match(n,g)&&!shown.has(n));if(l.length)h+=`<div class="grp">${esc(g)}</div>`+l.map(btn).join('')}
+  if(q&&!EXLIB.concat(usedNames()).some(n=>n.toLowerCase()===q.toLowerCase()))h+=`<div class="grp">Egen øvelse</div><button class="own" data-pk="${esc(q)}">+ Brug “${esc(q)}”</button>`;
+  $('pk-list').innerHTML=h||'<p class="small" style="margin-top:16px">Skriv navnet på øvelsen for at bruge din egen.</p>';
+}
+function openPicker(cb){pickCb=cb;$('pk-q').value='';renderPicker();$('picker').hidden=false;$('pk-list').scrollTop=0}
+function closePicker(){$('picker').hidden=true;pickCb=null}
+$('pk-q').addEventListener('input',renderPicker);
+$('pk-q').addEventListener('keydown',e=>{if(e.key==='Enter'){const f=$('pk-list').querySelector('[data-pk]');if(f)f.click()}});
+$('pk-close').onclick=closePicker;
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('picker').hidden)closePicker()});
+$('pk-list').addEventListener('click',e=>{const b=e.target.closest('[data-pk]');if(!b)return;const cb=pickCb;closePicker();cb?.(b.dataset.pk)});
 $('rest-skip').onclick=stopRest;
 $('rest-add').onclick=()=>{if(restEnd){restEnd+=15000;tick()}};
 
