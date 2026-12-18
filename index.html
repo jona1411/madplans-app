@@ -179,6 +179,8 @@ label.f{display:block;font-size:14px;font-weight:500;margin:10px 0 4px}
 .rec{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px 16px}
 .rec.dim{opacity:.55}
 .rec h3{font-size:18px}
+.rimg{width:100%;height:170px;object-fit:cover;border-radius:12px;margin-bottom:10px;display:block;background:var(--line)}
+.addmeal:disabled{color:var(--mute);cursor:default}
 .meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:14px;color:var(--mute);margin:6px 0}
 .meta b{color:var(--ink)}
 .rec details summary{cursor:pointer;color:var(--tomt);font-weight:600;padding:8px 0;min-height:44px;display:flex;align-items:center}
@@ -194,6 +196,14 @@ label.f{display:block;font-size:14px;font-weight:500;margin:10px 0 4px}
   <div class="wrap page">
     <h2>Opskrifter</h2>
     <div class="budget"><span id="bud-txt">Du har</span><br><b id="bud-kcal">–</b> <span>kcal tilbage i dag</span></div>
+    <div class="box">
+      <label class="f" for="r-q" style="margin-top:0">Søg efter opskrifter</label>
+      <div class="row"><input id="r-q" type="search" placeholder="fx kylling, laks, suppe …" autocomplete="off"><button class="btn" id="b-rsearch">Søg online</button></div>
+      <label class="toggle"><input type="checkbox" id="r-max" checked> Online: højst <b id="r-maxv" style="margin:0 4px">–</b> kcal pr. portion</label>
+      <p class="small" id="r-msg" role="status" aria-live="polite">Søgefeltet filtrerer dine egne opskrifter med det samme. “Søg online” finder nye opskrifter uden svampe.</p>
+      <div class="recs" id="r-online"></div>
+      <button class="addmeal" id="b-rmore" hidden>Vis flere</button>
+    </div>
     <label class="toggle"><input type="checkbox" id="fit" checked> Vis kun retter der passer til det, jeg har tilbage</label>
     <div class="recs" id="recs"></div>
     <p class="small" style="margin-top:12px">Kalorier og protein pr. portion er omtrentlige.</p>
@@ -642,24 +652,66 @@ $('f-import').addEventListener('change',async e=>{const f=e.target.files[0];e.ta
     if(j.workouts){const w=S.workouts,tid=new Set(w.templates.map(t=>t.id)),sid=new Set(w.sessions.map(x=>x.id));
       w.templates=[...w.templates,...(j.workouts.templates||[]).filter(t=>!tid.has(t.id))];
       w.sessions=[...w.sessions,...(j.workouts.sessions||[]).filter(x=>!sid.has(x.id))].sort((a,b)=>b.start-a.start)}
+    if(Array.isArray(j.recipes)){const ids=new Set(S.recipes.map(x=>x.id));S.recipes=[...S.recipes,...j.recipes.filter(x=>!ids.has(x.id))]}
     const names=new Set(S.foods.map(f=>f.name));S.foods=[...S.foods,...(j.foods||[]).filter(f=>!names.has(f.name))];
     saveLocal();render();toast('Backup indlæst')}catch(err){toast('Filen kunne ikke læses som en Madlog-backup')}});
 
 // ---------- Opskrifter ----------
+if(!Array.isArray(S.recipes))S.recipes=[];
+const DA2EN={kylling:'chicken',kyllingebryst:'chicken breast',kyllingelår:'chicken thighs',laks:'salmon',torsk:'cod',rejer:'shrimp',fisk:'fish',tun:'tuna',makrel:'mackerel',oksekød:'beef',okse:'beef',hakket:'ground',svinekød:'pork',gris:'pork',kalkun:'turkey',pasta:'pasta',ris:'rice',nudler:'noodles',suppe:'soup',salat:'salad',æg:'egg',omelet:'omelette',morgenmad:'breakfast',frokost:'lunch',aftensmad:'dinner',kartofler:'potato',kartoffel:'potato',grøntsager:'vegetables',grønt:'vegetables',wok:'stir fry',karry:'curry',gryderet:'stew',bagt:'baked',ovnbagt:'baked',grillet:'grilled',vegetar:'vegetarian',bønner:'beans',linser:'lentils',kikærter:'chickpeas',tomat:'tomato',spinat:'spinach',ost:'cheese',skyr:'yogurt',yoghurt:'yogurt',havregryn:'oatmeal',grød:'porridge',burger:'burger',sandwich:'sandwich',snack:'snack',dessert:'dessert',hurtig:'quick',let:'light',sund:'healthy',proteinrig:'high protein',citron:'lemon',hvidløg:'garlic',ingefær:'ginger',mexicansk:'mexican',italiensk:'italian',indisk:'indian',asiatisk:'asian',thai:'thai',græsk:'greek'};
+const toEn=q=>q.toLowerCase().split(/\s+/).filter(Boolean).map(w=>DA2EN[w]||w).join(' ');
+let onlineRecs=[],rOffset=0,rTotal=0,rBusy=false;
+const RC='madlog-rcache';
+function rCacheGet(k){try{const c=JSON.parse(localStorage.getItem(RC)||'{}')[k];return c&&Date.now()-c.t<864e5?c.d:null}catch(e){return null}}
+function rCachePut(k,d){try{const c=JSON.parse(localStorage.getItem(RC)||'{}');c[k]={t:Date.now(),d};const ks=Object.keys(c).sort((a,b)=>c[b].t-c[a].t);ks.slice(25).forEach(x=>delete c[x]);localStorage.setItem(RC,JSON.stringify(c))}catch(e){}}
+const rMax=()=>Math.max(200,Math.round(Math.max(remaining(),0)/10)*10);
 function recCard(r,i,src){
-  const left=remaining(),fits=r.k<=Math.max(left,0)+50;
-  return `<article class="rec${fits?'':' dim'}"><div class="row" style="justify-content:space-between"><h3>${esc(r.n)}</h3>${r.c?`<span class="chip ${r.c==='fisk'?'fisk':'kyl'}">${r.c==='fisk'?'Fisk':'Kylling'}</span>`:''}</div>
-  <div class="meta"><span><b>${fmt(r.k)}</b> kcal</span><span><b>${Math.round(r.p)} g</b> protein</span><span>${Math.round(r.t)} min</span></div>
-  <details><summary>Se ingredienser og fremgangsmåde</summary><ul>${r.ing.map(x=>`<li>${esc(x)}</li>`).join('')}</ul><ol>${r.st.map(x=>`<li>${esc(x)}</li>`).join('')}</ol></details>
-  <div class="row"><span class="small">${fits?'Passer i dag':'Over dit budget i dag'}</span><button class="btn sec" data-log="${src}:${i}">Log 1 portion</button></div></article>`;
+  const left=remaining(),fits=r.k>0&&r.k<=Math.max(left,0)+50,saved=src==='o'&&S.recipes.some(x=>x.id===r.id);
+  return `<article class="rec${fits||src==='o'?'':' dim'}">${r.img&&/^https:\/\//.test(r.img)?`<img class="rimg" src="${esc(r.img)}" alt="" loading="lazy">`:''}<div class="row" style="justify-content:space-between"><h3>${esc(r.n)}</h3>${r.c?`<span class="chip ${r.c==='fisk'?'fisk':'kyl'}">${r.c==='fisk'?'Fisk':'Kylling'}</span>`:''}</div>
+  <div class="meta"><span><b>${r.k?fmt(r.k):'–'}</b> kcal</span><span><b>${Math.round(r.p)} g</b> protein</span><span>${Math.round(r.t)} min</span>${src!=='b'?'<span>pr. portion</span>':''}</div>
+  <details><summary>Se ingredienser og fremgangsmåde</summary><ul>${(r.ing||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>${r.st?.length?`<ol>${r.st.map(x=>`<li>${esc(x)}</li>`).join('')}</ol>`:'<p class="small">Fremgangsmåden står i den originale opskrift.</p>'}${r.url&&/^https?:\/\//.test(r.url)?`<p class="small"><a href="${esc(r.url)}" target="_blank" rel="noopener">Se original opskrift</a></p>`:''}</details>
+  <div class="row"><span class="small">${r.k?(fits?'Passer i dag':'Over dit budget i dag'):''}</span><span class="row" style="gap:4px">${src==='o'?`<button class="addmeal" data-rsave="${i}"${saved?' disabled':''}>${saved?'Gemt':'Gem'}</button>`:src==='m'?`<button class="addmeal" style="color:var(--mute)" data-rdel="${i}">Fjern</button>`:''}<button class="btn sec" data-log="${src}:${i}">Log 1 portion</button></span></div></article>`;
 }
 function renderRecipes(){
   const left=remaining();$('bud-kcal').textContent=fmt(Math.max(0,left));$('bud-txt').textContent=dayLabel(date)==='I dag'?'Du har':dayLabel(date)+' havde du';
-  const fit=$('fit').checked;const list=RECIPES.map((r,i)=>[r,i]).filter(([r])=>!fit||r.k<=Math.max(left,0)+50);
-  $('recs').innerHTML=list.length?list.map(([r,i])=>recCard(r,i,'b')).join(''):'<p class="small">Ingen af retterne passer ind i det, du har tilbage. Slå filteret fra for at se dem alle.</p>';
+  $('r-maxv').textContent=fmt(rMax());
+  const ws=$('r-q').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const match=r=>!ws.length||ws.every(w=>(r.n+' '+(r.ing||[]).join(' ')).toLowerCase().includes(w)||(DA2EN[w]&&(r.n+' '+(r.ing||[]).join(' ')).toLowerCase().includes(DA2EN[w])));
+  const fit=$('fit').checked,ok=r=>match(r)&&(!fit||r.k<=Math.max(left,0)+50);
+  const mine=S.recipes.map((r,i)=>[r,i]).filter(([r])=>ok(r)),base=RECIPES.map((r,i)=>[r,i]).filter(([r])=>ok(r));
+  $('recs').innerHTML=(mine.length?'<p class="lh">Mine opskrifter</p>'+mine.map(([r,i])=>recCard(r,i,'m')).join(''):'')+
+    (base.length?(mine.length?'<p class="lh">Appens opskrifter</p>':'')+base.map(([r,i])=>recCard(r,i,'b')).join(''):'')||
+    `<p class="small">${ws.length?'Ingen af de gemte opskrifter matcher – tryk “Søg online”.':'Ingen af retterne passer ind i det, du har tilbage. Slå filteret fra for at se dem alle.'}</p>`;
+  renderOnline();
+}
+function renderOnline(){$('r-online').innerHTML=onlineRecs.map((r,i)=>recCard(r,i,'o')).join('');$('b-rmore').hidden=!onlineRecs.length||rOffset>=rTotal}
+async function rSearch(more){
+  if(rBusy)return;const msg=t=>$('r-msg').textContent=t;
+  if(!sb||!user){msg('Log ind under “Profil og mål” for at søge online.');return}
+  const q=$('r-q').value.trim(),qe=toEn(q),max=$('r-max').checked?rMax():0;
+  if(!more){rOffset=0;onlineRecs=[];rTotal=0}
+  const ck=JSON.stringify([qe,max,rOffset]);rBusy=true;$('b-rsearch').disabled=true;msg('Søger …');
+  try{
+    let data=rCacheGet(ck);
+    if(!data){const{data:d,error}=await sb.functions.invoke('opskrifter',{body:{q:qe,maxCalories:max,offset:rOffset}});if(error)throw error;data=d;rCachePut(ck,data)}
+    const rs=(data.results||[]).map(x=>({id:'s'+x.id,n:String(x.title||''),k:num(x.kcal),p:num(x.protein),t:num(x.minutes)||20,c:'',ing:(x.ingredients||[]).map(String),st:(x.steps||[]).map(String),img:String(x.image||''),url:String(x.url||'')}));
+    onlineRecs=[...onlineRecs,...rs];rTotal=num(data.total);rOffset+=8;
+    msg(onlineRecs.length?`${fmt(rTotal)} opskrifter fundet${q&&qe!==q.toLowerCase()?` (søgt som “${qe}”)`:''} · fra Spoonacular · på engelsk`:'Ingen opskrifter fundet – prøv et andet ord eller slå kcal-grænsen fra.');
+    renderOnline();
+  }catch(err){
+    let st=err?.context?.status,code='';try{code=(await err.context.json()).error}catch(e){}
+    msg(st===429||code==='quota'?'Dagens gratis kvote hos Spoonacular er brugt op – prøv igen i morgen.':st===401?'Du skal logge ind igen under “Profil og mål”.':code==='nokey'?'Nøglen SPOONACULAR_KEY mangler under Edge Functions → Secrets i Supabase.':st===404?'Funktionen “opskrifter” findes ikke i Supabase endnu.':'Søgningen mislykkedes – tjek internetforbindelsen og prøv igen.');
+  }finally{rBusy=false;$('b-rsearch').disabled=false}
 }
 $('fit').onchange=renderRecipes;
-document.addEventListener('click',e=>{const b=e.target.closest('[data-log]');if(!b)return;const[s,i]=b.dataset.log.split(':');const r=RECIPES[+i];if(!r)return;meal=defMeal();
+$('r-q').addEventListener('input',renderRecipes);
+$('r-q').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();rSearch(false)}});
+$('b-rsearch').onclick=()=>rSearch(false);
+$('b-rmore').onclick=()=>rSearch(true);
+document.addEventListener('click',e=>{
+  const sv=e.target.closest('[data-rsave]');if(sv){const r=onlineRecs[+sv.dataset.rsave];if(r&&!S.recipes.some(x=>x.id===r.id)){S.recipes=[r,...S.recipes];saveLocal();renderRecipes();toast('Opskrift gemt under Mine opskrifter')}return}
+  const dl=e.target.closest('[data-rdel]');if(dl){const r=S.recipes[+dl.dataset.rdel];if(r){S.recipes=S.recipes.filter(x=>x.id!==r.id);saveLocal();renderRecipes();toast('Opskrift fjernet')}return}
+  const b=e.target.closest('[data-log]');if(!b)return;const[s,i]=b.dataset.log.split(':');const r=(s==='o'?onlineRecs:s==='m'?S.recipes:RECIPES)[+i];if(!r)return;meal=defMeal();
   addItem({name:r.n,g:0,k100:null,p100:null,kcal:Math.round(r.k),prot:Math.round(r.p)})});
 // ---------- Vægt ----------
 function renderWeight(){
@@ -841,11 +893,11 @@ function toMap(){
   const m={};if(S.profile)m.profile=S.profile;m.foods=S.foods;m.weights=S.weights;
   for(const[k,v]of Object.entries(S.days))if(v?.items?.length)m['day:'+k]=v;
   const w=S.workouts;m.wtpl=w.templates;m.wset={rest:w.rest};if(w.active)m.wactive=w.active;
-  for(const s of w.sessions)m['ws:'+s.id]=s;return m;
+  for(const s of w.sessions)m['ws:'+s.id]=s;m.recipes=S.recipes;return m;
 }
 function applyKey(k,v){
   const w=S.workouts;
-  if(k==='profile')S.profile=v;else if(k==='foods')S.foods=v||[];else if(k==='weights')S.weights=v||{};
+  if(k==='recipes')S.recipes=v||[];else if(k==='profile')S.profile=v;else if(k==='foods')S.foods=v||[];else if(k==='weights')S.weights=v||{};
   else if(k.startsWith('day:')){const d=k.slice(4);if(v)S.days={...S.days,[d]:v};else{const o={...S.days};delete o[d];S.days=o}}
   else if(k==='wtpl')w.templates=v||[];else if(k==='wset')w.rest=v?.rest??90;else if(k==='wactive')w.active=v||null;
   else if(k.startsWith('ws:')){const id=k.slice(3);w.sessions=w.sessions.filter(s=>s.id!==id);if(v)w.sessions=[...w.sessions,v].sort((a,b)=>b.start-a.start)}
@@ -855,6 +907,7 @@ function mergeVals(k,l,r,first){
   if(k.startsWith('day:')){const ids=new Set((r.items||[]).map(i=>i.id));return{items:[...(r.items||[]),...(l.items||[]).filter(i=>!ids.has(i.id))].sort((a,b)=>a.t-b.t)}}
   if(k==='weights')return{...r,...l};
   if(k==='foods'){const n=new Set(r.map(f=>f.name));return[...r,...l.filter(f=>!n.has(f.name))]}
+  if(k==='recipes'){const ids=new Set(r.map(x=>x.id));return[...r,...l.filter(x=>!ids.has(x.id))]}
   if(k==='wtpl'){const ids=new Set(r.map(t=>t.id));return[...r,...l.filter(t=>!ids.has(t.id))]}
   return first?r:l;
 }
