@@ -375,12 +375,13 @@ label.f{display:block;font-size:14px;font-weight:500;margin:10px 0 4px}
 .cam .frame{position:absolute;left:10%;right:10%;top:38%;height:22%;border:3px solid var(--lime);border-radius:16px;box-shadow:0 0 0 100vmax rgba(0,0,0,.45);pointer-events:none}
 .cam .camtop{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:calc(12px + env(safe-area-inset-top)) 16px 12px;color:#fff;font-weight:600}
 .cam .camtop button{background:rgba(255,255,255,.2);color:#fff;border:0;border-radius:999px;padding:10px 16px;min-height:44px;font-weight:600}
+.cam #cam-torch[aria-pressed=true]{background:var(--lime);color:#1d1718}
 .cam p{position:absolute;left:0;right:0;bottom:calc(30px + env(safe-area-inset-bottom));text-align:center;color:#fff;margin:0;padding:0 20px}
 </style>
 <div class="cam" id="cam" hidden role="dialog" aria-modal="true" aria-label="Stregkodescanner">
   <video id="video" playsinline muted autoplay></video>
   <div class="frame"></div>
-  <div class="camtop"><span>Hold stregkoden inden for rammen</span><button id="cam-close">Luk</button></div>
+  <div class="camtop"><span>Hold stregkoden inden for rammen</span><span class="row" style="gap:8px"><button id="cam-torch" hidden aria-pressed="false">Lys</button><button id="cam-close">Luk</button></span></div>
   <p id="cam-msg"></p>
 </div>
 
@@ -601,29 +602,72 @@ let detector=null;
 async function getDetector(){if(detector!==null)return detector;detector=false;try{if('BarcodeDetector' in window){const ok=await BarcodeDetector.getSupportedFormats();if(FORMATS.some(f=>ok.includes(f)))detector=new BarcodeDetector({formats:FORMATS.filter(f=>ok.includes(f))})}}catch(e){}return detector}
 
 // live kamera
-let stream=null,scanning=false,zxReader=null;
-async function openCam(){
-  $('cam-msg').textContent='Starter kameraet …';$('cam').hidden=false;
-  if(!navigator.mediaDevices?.getUserMedia){camFail('Kameraet er ikke tilgængeligt i denne browser. Brug et billede eller skriv tallene.');return}
-  try{
-    const det=await getDetector(),v=$('video');
-    if(det){
-      stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});
-      v.srcObject=stream;await v.play();scanning=true;$('cam-msg').textContent='';
-      const loop=async()=>{if(!scanning)return;try{const r=await det.detect(v);if(r[0]?.rawValue){found(r[0].rawValue);return}}catch(e){}setTimeout(loop,180)};loop();
-    }else{
-      zxReader=new Z.BrowserMultiFormatReader(zxHints(),300);scanning=true;
-      await zxReader.decodeFromConstraints({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false},v,(res)=>{if(res&&scanning)found(res.getText())});
-      $('cam-msg').textContent='';
-    }
-  }catch(e){camFail(e?.name==='NotAllowedError'?'Du skal give appen lov til at bruge kameraet (tjek browserens indstillinger).':'Kunne ikke starte kameraet. Brug et billede eller skriv tallene.')}
+let camSess=0,stream=null,scanning=false,camBusy=false,scanT=null,hintT=null,torchOn=false,zxR=null,frameN=0;
+const camC=document.createElement('canvas'),camX=camC.getContext('2d',{willReadFrequently:true});
+const camMsg=t=>$('cam-msg').textContent=t;
+function zxReader(){if(!zxR){zxR=new Z.MultiFormatReader();zxR.setHints(zxHints())}return zxR}
+async function getStream(){
+  let last;
+  for(const v of[{facingMode:{exact:'environment'},width:{ideal:1920},height:{ideal:1080}},{facingMode:'environment',width:{ideal:1280},height:{ideal:720}},true]){
+    try{return await navigator.mediaDevices.getUserMedia({video:v,audio:false})}catch(e){last=e;if(e?.name==='NotAllowedError'||e?.name==='SecurityError')throw e}
+  }
+  throw last;
 }
-function stopCam(){scanning=false;try{zxReader?.reset()}catch(e){}zxReader=null;stream?.getTracks().forEach(t=>t.stop());stream=null;$('video').srcObject=null;$('cam').hidden=true}
+function waitFrames(v,ms){return new Promise((ok,no)=>{const t0=Date.now();const chk=()=>{if(v.videoWidth>0&&v.readyState>=2)return ok();if(Date.now()-t0>ms)return no(new Error('noframes'));setTimeout(chk,100)};chk()})}
+async function tuneTrack(){
+  const tr=stream?.getVideoTracks?.()[0];if(!tr?.getCapabilities)return;const c=tr.getCapabilities(),adv=[];
+  if(c.focusMode?.includes?.('continuous'))adv.push({focusMode:'continuous'});
+  if(c.zoom&&c.zoom.max>=1.5)adv.push({zoom:Math.min(1.6,c.zoom.max)});
+  if(adv.length)try{await tr.applyConstraints({advanced:adv})}catch(e){}
+  $('cam-torch').hidden=!c.torch;
+}
+async function openCam(){
+  stopCam(true);const me=++camSess,gone=()=>me!==camSess;camBusy=true;$('cam').hidden=false;$('cam-torch').hidden=true;camMsg('Starter kameraet …');
+  try{
+    if(!navigator.mediaDevices?.getUserMedia)throw Object.assign(new Error('nocam'),{name:'NoCam'});
+    const v=$('video');
+    for(let attempt=0;;attempt++){
+      const st=await getStream();if(gone()){st.getTracks().forEach(t=>t.stop());return}stream=st;v.srcObject=stream;v.muted=true;v.setAttribute('playsinline','');
+      try{await v.play()}catch(e){}
+      try{await waitFrames(v,4000);if(gone())return;break}catch(e){if(gone())return;stopCam(true);camSess=me;if(attempt>=1)throw e;camMsg('Prøver igen …')}
+    }
+    await tuneTrack();if(gone())return;scanning=true;frameN=0;camMsg('');
+    clearTimeout(hintT);hintT=setTimeout(()=>{if(scanning)camMsg('Hold telefonen 15–20 cm væk, så stregkoden er skarp, og sørg for lys. Eller luk og skriv tallene.')},8000);
+    camTick();
+  }catch(e){
+    if(gone())return;const n=e?.name;
+    camFail(n==='NotAllowedError'||n==='SecurityError'?'Appen har ikke lov til at bruge kameraet. Tillad kamera for siden i telefonens indstillinger.':
+      n==='NotReadableError'||n==='AbortError'?'Kameraet bruges af en anden app. Luk den og prøv igen.':
+      n==='NoCam'?'Kameraet er ikke tilgængeligt i denne browser. Brug et billede eller skriv tallene.':
+      'Kameraet startede ikke. Luk appen helt, åbn den igen og prøv igen – eller brug et billede.');
+  }finally{camBusy=false}
+}
+async function decodeFrame(v){
+  const vw=v.videoWidth,vh=v.videoHeight,full=(++frameN%4===0);
+  const cw=full?vw:Math.round(vw*0.9),ch=full?vh:Math.round(Math.min(vh*0.55,cw*0.7)),sx=(vw-cw)/2,sy=(vh-ch)/2,sc=Math.min(1,1100/Math.max(cw,ch));
+  camC.width=Math.round(cw*sc);camC.height=Math.round(ch*sc);camX.drawImage(v,sx,sy,cw,ch,0,0,camC.width,camC.height);
+  const det=await getDetector();
+  if(det){const r=await det.detect(camC);return r[0]?.rawValue||null}
+  try{return zxReader().decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(camC)))).getText()}catch(e){return null}finally{try{zxR?.reset()}catch(e){}}
+}
+async function camTick(){
+  if(!scanning)return;const v=$('video');
+  try{if(v.readyState>=2&&v.videoWidth){const code=await decodeFrame(v);if(code&&scanning){found(code);return}}}catch(e){}
+  if(scanning)scanT=setTimeout(camTick,v.paused?400:110);
+  if(v.paused)try{v.play()}catch(e){}
+}
+function stopCam(keepOpen){
+  camSess++;scanning=false;clearTimeout(scanT);clearTimeout(hintT);torchOn=false;
+  stream?.getTracks().forEach(t=>{try{t.stop()}catch(e){}});stream=null;
+  const v=$('video');try{v.pause()}catch(e){}v.srcObject=null;
+  if(!keepOpen)$('cam').hidden=true;
+}
 function camFail(m){stopCam();scanMsg(m)}
 function found(code){stopCam();try{navigator.vibrate?.(60)}catch(e){}$('ean').value=code;lookup(code)}
 $('b-scan').onclick=openCam;
-$('cam-close').onclick=stopCam;
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&scanning)stopCam()});
+$('cam-close').onclick=()=>stopCam();
+$('cam-torch').onclick=async()=>{const tr=stream?.getVideoTracks?.()[0];if(!tr)return;torchOn=!torchOn;try{await tr.applyConstraints({advanced:[{torch:torchOn}]})}catch(e){torchOn=false}$('cam-torch').setAttribute('aria-pressed',torchOn)};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&!$('cam').hidden)stopCam()});
 
 // billede som reserve
 $('f-scan').addEventListener('change',async e=>{
