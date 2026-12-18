@@ -1,6 +1,7 @@
-// Valgfrit: Skriv din Supabase-adresse og nøgle her, så alle enheder er forbundet automatisk.
-// Lader du felterne stå tomme, kan du i stedet skrive dem ind under "Profil og mål" i appen.
+// Supabase-forbindelse til Madlog. Nøglen er en "publishable key" og må gerne være offentlig –
+// databasens adgangsregler (Row Level Security) sørger for, at kun du kan se dine data.
+// Brug ALDRIG din secret key / service_role key her.
 window.MADLOG_SUPABASE = {
-  url: "",   // fx "https://abcdefgh.supabase.co"
-  key: ""    // din "publishable key" (eller "anon public" key) – den må gerne være offentlig
+  url: "https://sjvkzrnpmmptoekyqjbx.supabase.co",
+  key: "sb_publishable_Qay_IiCvOObgeg8rpkGGhA_3uR2WCGh"
 };
